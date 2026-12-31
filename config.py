@@ -22,6 +22,14 @@ import llm
 load_dotenv()
 
 
+# --reprocess ignores the history, so it needs a date limit of its own.
+REPROCESS_DAYS_BACK = 3
+
+# Most articles handled per run when no date limit is given (about three days'
+# worth). The rest are left for later runs.
+DEFAULT_MAX_ARTICLES = 12
+
+
 @dataclass
 class PipelineConfig:
     """
@@ -32,6 +40,7 @@ class PipelineConfig:
     feed_dir: Path
     articles_json: Path
     processed_history_json: Path
+    history_start_file: Path
     unique_vocab_json: Path
     staging_dir: Path
     epubs_dir: Path
@@ -40,7 +49,7 @@ class PipelineConfig:
     combined_audio_path: Path
     vocab_dir: Path
     anki_local_db_path: Path
-    days_back: int
+    days_back: int | None  # None: rely on the processed history
     # Provider-qualified spec, or a comma-separated fallback chain, e.g.
     # "gemini/gemini-3.8-flash,deepseek/deepseek-flash"
     model_name: str
@@ -66,8 +75,11 @@ class PipelineConfig:
     rebuild_html: bool = False  # only rebuild all article pages and the index
 
     @property
-    def cutoff_date(self) -> datetime:
-        """Calculates the cutoff datetime based on days_back."""
+    def cutoff_date(self) -> datetime | None:
+        """The cutoff set by --days-back, or None when selection relies on the
+        processed history."""
+        if self.days_back is None:
+            return None
         if self.days_back == 0:
             today = datetime.now(timezone.utc).date()
             return datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
@@ -105,10 +117,12 @@ def parse_arguments() -> PipelineConfig:
     parser.add_argument(
         "--days-back",
         type=int,
-        default=3,
-        help="Number of days back from now to consider articles as 'new' "
-        "(default: 3, so an article skipped because its text was not out yet "
-        "is retried on later runs). Set to 0 for today (UTC) only.",
+        default=None,
+        help="Only consider articles from this many days back; 0 means today "
+        "(UTC). By default there is no date limit: every article still in the "
+        "feed that isn't in the processed history is eligible, from the date "
+        "of the first history-based run onwards. With --reprocess the default "
+        f"is {REPROCESS_DAYS_BACK}.",
     )
     parser.add_argument(
         "--feed-source",
@@ -142,7 +156,9 @@ def parse_arguments() -> PipelineConfig:
         "--max-articles",
         type=int,
         default=None,
-        help="Maximum number of eligible articles to process.",
+        help="Maximum number of eligible articles to process, oldest first "
+        "(newest first with --reprocess). Default: "
+        f"{DEFAULT_MAX_ARTICLES}, or no limit with --days-back or --reprocess.",
     )
     parser.add_argument(
         "--no-audio",
@@ -217,6 +233,12 @@ def parse_arguments() -> PipelineConfig:
     )
     args = parser.parse_args()
 
+    if args.days_back is None:
+        if args.reprocess:
+            args.days_back = REPROCESS_DAYS_BACK
+        elif args.max_articles is None:
+            args.max_articles = DEFAULT_MAX_ARTICLES
+
     nhkeasy_dir = Path.home() / ".local" / "share" / "nhkeasy"
     feed_dir = nhkeasy_dir / "feed"
     epubs_dir = nhkeasy_dir / "epubs"
@@ -229,6 +251,7 @@ def parse_arguments() -> PipelineConfig:
         feed_dir=feed_dir,
         articles_json=feed_dir / "articles.json",
         processed_history_json=feed_dir / "processed_history.json",
+        history_start_file=feed_dir / "history_start.txt",
         unique_vocab_json=nhkeasy_dir / "vocabulary" / "unique_vocab.json",
         staging_dir=nhkeasy_dir / "staging",
         epubs_dir=epubs_dir,

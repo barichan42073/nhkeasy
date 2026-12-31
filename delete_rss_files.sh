@@ -1,5 +1,5 @@
 #!/bin/bash
-# This script deletes three specific files if they exist.
+# This script deletes four specific files if they exist.
 
 # Exit immediately if a command exits with a non-zero status.
 set -euo pipefail
@@ -10,6 +10,8 @@ set -euo pipefail
 FILE1="/home/nev/.local/share/nhkeasy/feed/processed_history.json"
 FILE2="/home/nev/.local/share/nhkeasy/feed/articles.json"
 FILE3="/home/nev/.local/share/nhkeasy/smartreader/7日ごろまで_雨が続きそう_気をつけてください_https___nhkeasier.com_story_9932_.html"
+# Goes with the history: the pipeline stops if this exists but the history doesn't.
+FILE4="/home/nev/.local/share/nhkeasy/feed/history_start.txt"
 
 echo "Starting deletion process for specified RSS fetcher files..."
 
@@ -35,5 +37,6 @@ delete_if_exists() {
 delete_if_exists "$FILE1"
 delete_if_exists "$FILE2"
 delete_if_exists "$FILE3"
+delete_if_exists "$FILE4"
 
 echo "Deletion process complete."

@@ -52,8 +52,9 @@ def _feed_is_usable(feed, source: str, output_file: Path) -> bool:
     return True
 
 
-def save_feed_data(days_back: int = 3, feed_source: str | Path | None = None, output_file: Path = OUTPUT_FILE) -> bool:
-    """Refreshes articles.json from the feed. Returns False (and leaves the
+def save_feed_data(days_back: int | None = None, feed_source: str | Path | None = None, output_file: Path = OUTPUT_FILE) -> bool:
+    """Refreshes articles.json from the feed, keeping every entry unless
+    days_back is given. Returns False (and leaves the
     existing file untouched) when the feed could not be fetched or is empty."""
     # Ensure storage directory exists
     output_file.parent.mkdir(parents=True, exist_ok=True)
@@ -75,16 +76,18 @@ def save_feed_data(days_back: int = 3, feed_source: str | Path | None = None, ou
         return False
     new_articles = []
 
-    # articles.json is a cache of recent feed entries, so it always keeps at
+    # articles.json is a cache of the feed: with a date limit it still keeps at
     # least 3 days; the pipeline applies --days-back itself when choosing
     # what to process.
-    cutoff_days = max(days_back, 3)
-    cutoff_date = datetime.now(timezone.utc) - timedelta(days=cutoff_days)
-    logger.info("Cutoff date set to %s (considering up to %d days back)", cutoff_date, cutoff_days)
+    cutoff_date = None
+    if days_back is not None:
+        cutoff_days = max(days_back, 3)
+        cutoff_date = datetime.now(timezone.utc) - timedelta(days=cutoff_days)
+        logger.info("Cutoff date set to %s (considering up to %d days back)", cutoff_date, cutoff_days)
 
     for entry in feed.entries:
         published_str = entry.get("published", "")
-        if published_str:
+        if published_str and cutoff_date is not None:
             try:
                 pub_date = date_parser.parse(published_str)
                 if pub_date.tzinfo is None:
@@ -145,8 +148,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--days-back",
         type=int,
-        default=3,
-        help="Number of days back from today to consider articles as 'new' (default: 3)."
+        default=None,
+        help="Only keep articles from this many days back, minimum 3 (default: the whole feed)."
     )
     parser.add_argument(
         "--feed-source",

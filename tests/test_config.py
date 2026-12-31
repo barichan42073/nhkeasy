@@ -1,9 +1,5 @@
-from datetime import datetime, timedelta, timezone
-from email.utils import format_datetime
-
 import pytest
 
-from article_manager import filter_new_articles
 from config import parse_arguments
 
 
@@ -15,18 +11,23 @@ def config(monkeypatch, tmp_path):
     return parse_arguments()
 
 
-def test_default_lookback_retries_skipped_articles_but_not_processed_ones(config):
-    def article(name: str, days_old: float) -> dict:
-        published = datetime.now(timezone.utc) - timedelta(days=days_old)
-        return {"id": name, "link": name, "published": format_datetime(published)}
+def test_default_has_no_date_limit_but_caps_the_run(config):
+    assert config.days_back is None
+    assert config.cutoff_date is None
+    assert config.max_articles == 12
 
-    articles = [
-        article("skipped-two-days-ago", 2),
-        article("already-processed", 2),
-        article("too-old", 4),
-    ]
-    selected = filter_new_articles(
-        articles, {"already-processed"}, config.cutoff_date
-    )
-    assert config.days_back == 3
-    assert [a["id"] for a in selected] == ["skipped-two-days-ago"]
+
+@pytest.mark.parametrize(
+    "args, days_back, max_articles",
+    [
+        (["--days-back", "5"], 5, None),
+        (["--days-back", "0"], 0, None),
+        (["--max-articles", "2"], None, 2),
+        (["--reprocess"], 3, None),
+        (["--reprocess", "--days-back", "9"], 9, None),
+    ],
+)
+def test_explicit_selection_options(config, monkeypatch, args, days_back, max_articles):
+    monkeypatch.setattr("sys.argv", ["pipeline.py", *args])
+    parsed = parse_arguments()
+    assert (parsed.days_back, parsed.max_articles) == (days_back, max_articles)

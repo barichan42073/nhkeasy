@@ -2,6 +2,7 @@ import asyncio
 import logging
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 # local imports
@@ -51,7 +52,7 @@ class RunState:
 
 
 def _load_and_filter_articles(
-    config: PipelineConfig, processed_history: set[str]
+    config: PipelineConfig, processed_history: set[str], cutoff_date: datetime
 ) -> tuple[list[dict], set[str]]:
     """Loads articles from RSS fetcher JSON and filters them."""
     if not config.articles_json.is_file():
@@ -63,14 +64,22 @@ def _load_and_filter_articles(
 
     all_articles = article_manager.load_articles(config.articles_json)
     articles_to_process = article_manager.filter_new_articles(
-        all_articles, processed_history, config.cutoff_date
+        all_articles, processed_history, cutoff_date
     )
 
-    if config.max_articles:
-        articles_to_process = articles_to_process[: config.max_articles]
+    if config.max_articles and len(articles_to_process) > config.max_articles:
+        eligible = len(articles_to_process)
+        if config.reprocess:
+            # Not working through a backlog: take the newest.
+            articles_to_process = articles_to_process[: config.max_articles]
+        else:
+            articles_to_process = article_manager.oldest_articles(
+                articles_to_process, config.max_articles
+            )
         logger.info(
-            "Capped articles to process at %d as per --max-articles.",
+            "Processing %d of %d eligible articles (limit set by --max-articles).",
             config.max_articles,
+            eligible,
         )
 
     if not articles_to_process:
@@ -169,6 +178,25 @@ def _save_history_if_changed(
     )
 
 
+def _load_selection_state(config: PipelineConfig) -> tuple[set[str], datetime]:
+    """Returns the processed history and the earliest publication date to
+    consider. Raises HistoryError if the history can't be trusted."""
+    if config.reprocess:
+        logger.info(
+            "--reprocess: ignoring processed history (it will not be updated) "
+            "and skipping Anki."
+        )
+        return set(), config.cutoff_date
+
+    history_start = article_manager.load_history_start(
+        config.history_start_file, config.processed_history_json
+    )
+    processed_history = article_manager.load_processed_history(
+        config.processed_history_json
+    )
+    return processed_history, config.cutoff_date or history_start
+
+
 async def _process_all_articles(
     articles_to_process: list[dict],
     config: PipelineConfig,
@@ -204,6 +232,13 @@ async def main():
             )
         return
 
+    # Before anything else: without a reliable history, nothing may be sent.
+    try:
+        processed_history, cutoff_date = _load_selection_state(config)
+    except article_manager.HistoryError as err:
+        logger.error("Stopping: %s", err)
+        sys.exit(1)
+
     # Build the LLM client once, up front, so a bad --model spec or a missing
     # API key fails immediately rather than on the first article. --model may
     # be a comma-separated chain; models are tried in order per request.
@@ -226,16 +261,8 @@ async def main():
 
     audio_runner.run_audio_preflight_checks(config)
 
-    processed_history = article_manager.load_processed_history(
-        config.processed_history_json
-    )
-    if config.reprocess:
-        logger.info(
-            "--reprocess: ignoring processed history (it will not be updated) "
-            "and skipping Anki."
-        )
     articles_to_process, articles_to_process_ids = _load_and_filter_articles(
-        config, set() if config.reprocess else processed_history
+        config, processed_history, cutoff_date
     )
 
     if not articles_to_process:

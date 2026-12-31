@@ -5,11 +5,19 @@ RSS feed, handling processed history, and filtering new articles.
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Setup logging
 logger = logging.getLogger(__name__)
+
+# On the first history-based run, unprocessed articles older than this many
+# days are left alone for good, so an existing feed isn't sent all at once.
+HISTORY_START_DAYS = 3
+
+
+class HistoryError(Exception):
+    """The processed history can't be trusted, so nothing should be sent."""
 
 
 def parse_feed_date_string(date_str: str) -> datetime:
@@ -44,19 +52,70 @@ def load_articles(articles_json_path: Path) -> list[dict]:
 
 
 def load_processed_history(processed_history_json_path: Path) -> set[str]:
-    """Loads processed article IDs/links from a specified JSON file."""
+    """Loads processed article IDs/links from a specified JSON file.
+
+    Raises HistoryError if the file exists but is unreadable: treating it as
+    empty would send every article in the feed again.
+    """
     if not processed_history_json_path.exists():
         return set()
     try:
         with open(processed_history_json_path, "r", encoding="utf-8") as file:
-            return set(json.load(file))
-    except json.JSONDecodeError as err:
-        logger.error(
-            "Error decoding JSON from '%s': %s. Starting with empty history.",
-            processed_history_json_path,
-            err,
+            history = json.load(file)
+    except (OSError, ValueError) as err:
+        raise HistoryError(
+            f"Cannot read processed history '{processed_history_json_path}': {err}. "
+            "Restore it from a backup before running again."
+        ) from err
+    if not isinstance(history, list) or not all(isinstance(i, str) for i in history):
+        raise HistoryError(
+            f"Processed history '{processed_history_json_path}' is not a list of "
+            "article IDs. Restore it from a backup before running again."
         )
-        return set()
+    return set(history)
+
+
+def load_history_start(
+    history_start_path: Path, processed_history_json_path: Path
+) -> datetime:
+    """Returns the date from which the history is complete enough to rely on.
+
+    Older articles are never selected by default. The date is set once, on the
+    first run, and never moves. Raises HistoryError if it is unreadable, or if
+    it exists but the history file has disappeared.
+    """
+    if history_start_path.exists():
+        if not processed_history_json_path.exists():
+            raise HistoryError(
+                f"Processed history '{processed_history_json_path}' is missing. "
+                "Restore it from a backup, or delete "
+                f"'{history_start_path}' to start a new history."
+            )
+        try:
+            start = datetime.fromisoformat(
+                history_start_path.read_text(encoding="utf-8").strip()
+            )
+        except (OSError, ValueError) as err:
+            raise HistoryError(
+                f"Cannot read history start date '{history_start_path}': {err}. "
+                "Fix it, or delete it to set a new one."
+            ) from err
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        return start
+
+    start = datetime.now(timezone.utc) - timedelta(days=HISTORY_START_DAYS)
+    # History first: a start date without a history file counts as damage.
+    if not processed_history_json_path.exists():
+        processed_history_json_path.write_text("[]", encoding="utf-8")
+    temp_file = history_start_path.with_suffix(".tmp")
+    temp_file.write_text(start.isoformat() + "\n", encoding="utf-8")
+    temp_file.replace(history_start_path)
+    logger.info(
+        "First history-based run: articles published before %s will be ignored.",
+        start.isoformat(timespec="minutes"),
+    )
+    return start
 
 
 def save_processed_history(history: set[str], processed_history_json_path: Path):
@@ -222,3 +281,16 @@ def filter_new_articles(
             published_dt_utc.isoformat(),
         )
     return new_articles
+
+
+def oldest_articles(articles: list[dict], limit: int) -> list[dict]:
+    """Returns the `limit` oldest articles, keeping their original order.
+
+    Taking the oldest means a backlog is worked through before its articles
+    drop out of the feed.
+    """
+    by_age = sorted(
+        range(len(articles)),
+        key=lambda i: parse_feed_date_string(articles[i].get("published", "")),
+    )
+    return [articles[i] for i in sorted(by_age[:limit])]
