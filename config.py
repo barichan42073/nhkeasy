@@ -105,9 +105,10 @@ def parse_arguments() -> PipelineConfig:
     parser.add_argument(
         "--days-back",
         type=int,
-        default=0,
-        help="Number of days back from today to consider articles as 'new'. "
-        "Set to 0 for today only.",
+        default=3,
+        help="Number of days back from now to consider articles as 'new' "
+        "(default: 3, so an article skipped because its text was not out yet "
+        "is retried on later runs). Set to 0 for today (UTC) only.",
     )
     parser.add_argument(
         "--feed-source",
